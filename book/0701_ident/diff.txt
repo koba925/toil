@@ -1,0 +1,269 @@
+@@ -1,41 +1,41 @@
+ from __future__ import annotations
+ 
+ class Ident:
+     __match_args__ = ("name",)
+ 
+     def __init__(self, name: str) -> None: self.name = name
+     def __hash__(self): return hash(self.name)
+     def __repr__(self): return self.name
+     def __str__(self): return self.name
+     def __eq__(self, other):
+         return isinstance(other, Ident) and self.name == other.name
+ 
+ def is_ident_first(c): return c.isalpha() or c == "_"
+ def is_ident_rest(c): return c.isalnum() or c == "_"
+ def is_ident(s): return is_ident_first(s[0])
+ 
+ from typing import Callable
+ 
+ type Token = None | bool | int | str | Ident
+ type Expr = None | bool | int | str | Ident | tuple | list | dict
+-type Value = None | bool | int | str | Callable | tuple | list | dict
++type Value = None | bool | int | str | Ident | Callable | tuple | list | dict
+ type Instruction = tuple
+ 
+ class Scanner:
+     def __init__(self, src: str) -> None:
+         self._src = src
+         self._start_pos = 0
+         self._current_pos = 0
+         self._tokens: list[Token] = []
+ 
+     def tokenize(self) -> list[Token]:
+         while (c := self._current_char()) != "$EOF":
+             self._start_pos = self._current_pos
+             match c:
+                 case c if c.isspace(): self._advance()
+                 case "#": self._comment()
+                 case c if c.isdecimal(): self._number()
+                 case "'": self._raw_string()
+                 case '"': self._string()
+                 case c if is_ident_first(c): self._ident()
+                 case "-": self._two_char_operator(">")
+@@ -472,40 +472,42 @@
+     def val(self, ident: Ident) -> Value:
+         if ident in self._vars: return self._vars[ident]
+         elif self._parent:
+             return self._parent.val(ident)
+         else:
+             assert False, f"Undefined variable @ val(): {ident}"
+ 
+     def bind(self, pattern: Expr, value: Value) -> bool:
+         match pattern:
+             case Ident() as ident:
+                 self.define(ident, value)
+                 return True
+             case list():
+                 return isinstance(value, list) and self._bind_seq(pattern, value)
+             case dict():
+                 return isinstance(value, dict) and self._bind_dict(pattern, value)
+             case (Ident("tuple"), sub_pats):
+                 return isinstance(value, tuple) and self._bind_seq(sub_pats, value)
+             case (Ident("|"), [left_pat, right_pat]):
+                 return self.bind(left_pat, value) or self.bind(right_pat, value)
++            case (Ident("Ident"), [name_pat]):
++                return isinstance(value, Ident) and self.bind(name_pat, value.name)
+             case (Ident(typ), [val_pat]):
+                 return type(value).__name__ == typ and self.bind(val_pat, value)
+             case _:
+                 return type(pattern) is type(value) and pattern == value
+ 
+     def _bind_seq(self, pattern, value):
+         for i, sub_pat in enumerate(pattern):
+             match sub_pat:
+                 case (Ident("*"), [rest_pat]):
+                     return i == len(pattern) - 1 and self.bind(rest_pat, value[i:])
+                 case _:
+                     if i >= len(value) or not self.bind(sub_pat, value[i]):
+                         return False
+         return len(pattern) == len(value)
+ 
+     def _bind_dict(self, pattern, value):
+         tmp_pat, tmp_val = pattern.copy(), value.copy()
+ 
+         rest_pat = tmp_pat.pop("*", None)
+ 
+@@ -828,40 +830,41 @@
+     def _builtins(self):
+         self._env.define(Ident("add"), lambda args: args[0] + args[1])
+         self._env.define(Ident("sub"), lambda args: args[0] - args[1])
+         self._env.define(Ident("mul"), lambda args: args[0] * args[1])
+         self._env.define(Ident("div"), lambda args: args[0] // args[1])
+         self._env.define(Ident("mod"), lambda args: args[0] % args[1])
+         self._env.define(Ident("neg"), lambda args: -args[0])
+ 
+         self._env.define(Ident("equal"), lambda args: args[0] == args[1])
+         self._env.define(Ident("not_equal"), lambda args: args[0] != args[1])
+         self._env.define(Ident("less"), lambda args: args[0] < args[1])
+         self._env.define(Ident("greater"), lambda args: args[0] > args[1])
+         self._env.define(Ident("less_equal"), lambda args: args[0] <= args[1])
+         self._env.define(Ident("greater_equal"), lambda args: args[0] >= args[1])
+ 
+         self._env.define(Ident("not"), lambda args: not args[0])
+ 
+         self._env.define(Ident("tuple"), lambda args: tuple(args))
+         self._env.define(Ident("list"), lambda args: args)
+         self._env.define(Ident("dict"), lambda args: dict(args))
++        self._env.define(Ident("Ident"), lambda args: Ident(args[0]))
+ 
+         self._env.define(Ident("index"), lambda args: args[0][args[1]])
+         self._env.define(Ident("len"), lambda args: len(args[0]))
+         self._env.define(Ident("slice"), lambda args: args[0][args[1]:args[2]])
+         self._env.define(Ident("push"), lambda args: args[0].append(args[1]))
+         self._env.define(Ident("pop"), lambda args: args[0].pop(*args[1:]))
+         self._env.define(Ident("in"), lambda args: args[0] in args[1])
+         self._env.define(Ident("copy"), lambda args: args[0].copy())
+ 
+         self._env.define(Ident("keys"), lambda args: list(args[0].keys()))
+         self._env.define(Ident("items"),
+             lambda args: [list(e) for e in args[0].items()])
+ 
+         self._env.define(Ident("join"),
+             lambda args: str(args[1]).join(map(str, args[0])))
+         self._env.define(Ident("format"),
+             lambda args: args[0].format(*args[1:]))
+ 
+         self._env.define(Ident("print"), lambda args: print(*args))
+ 
+@@ -985,103 +988,64 @@
+                 print("Error:", e, sep="\n")
+ 
+     def from_file(walk_or_run, filename):
+         with open(filename, "r") as f:
+             if walk_or_run == "walk":
+                 result = toil.walk(f.read())
+             else:
+                 result = toil.run(f.read())
+         exit(result if isinstance(result, int) else 255)
+ 
+     match sys.argv:
+         case [_]: pass
+         case [_, "--repl"]: repl("walk")
+         case [_, "--rcepl"]: repl("run")
+         case [_, "--walk", filename]: from_file("walk", filename)
+         case [_, "--run", filename]: from_file("run", filename)
+         case _: assert False, f"Invalid command line: {sys.argv}"
+ 
+     # Example
+ 
+-    print("Exception:")
++    print("Ident:")
+ 
+-    print(toil.ast(r"""
+-        try raise('Foo') except 'Foo' then 'foo' except 'Bar' then 'bar' end
+-    """)) # -> (try, [(raise, ['Foo']), [('Foo', 'foo'), ('Bar', 'bar')]])
++    print(toil.walk(r""" [Ident('aaa')] """)) # -> [aaa]
++    print(toil.walk(r""" Ident('aaa') == Ident('aaa') """)) # -> True
++    print(toil.walk(r""" Ident('aaa') == Ident('bbb') """)) # -> False
++    print(toil.walk(r""" Ident('aaa') == 'aaa' """)) # -> False
++    print(toil.walk(r""" Ident('aaa') != Ident('aaa') """)) # -> False
++    print(toil.walk(r""" Ident('aaa') != Ident('bbb') """)) # -> True
++
++    print(toil.ast(r""" match x case Ident(a) then a end """))
++    # -> (match, [x, [((Ident, [a]), a)]])
++
++    print(toil.walk(r""" match Ident('aaa') case Ident('aaa') then 2 end """))
++    # -> 2
++    print(toil.walk(r""" match Ident('aaa') case 'aaa' then 2 end """))
++    # -> None
++    print(toil.walk(r""" match 'aaa' case Ident(a) then [a] end """))
++    # -> None
++    print(toil.walk(r""" match Ident('aaa') case Ident('bbb') then 2 end """))
++    # -> None
++    print(toil.walk(r""" match Ident('aaa') case Ident(a) then [a] end """))
++    # -> ['aaa']
+ 
+     print(toil.walk(r"""
+-        try 2
+-        except ['FooException', val] then ['foo', val]
+-        except ['BarException', val] then ['bar', val]
++        match tuple(Ident('add'), [Ident('a'), Ident('b')])
++            case tuple(Ident('add'), [Ident(name1), Ident(name2)]) then
++                [name1, name2]
+         end
+-    """)) # -> 2
+-
+-    print(toil.walk(r"""
+-        try 2; raise(['FooException', 2]); 1 / 0
+-        except ['FooException', val] then ['foo', val]
+-        except ['BarException', val] then ['bar', val]
+-        end
+-    """)) # -> ['foo', 2]
+-
++    """)) # -> ['a', 'b']
+     print(toil.walk(r"""
+-        try 2; raise(['BarException', 3]); 1 / 0
+-        except ['FooException', val] then ['foo', val]
+-        except ['BarException', val] then ['bar', val]
+-        end
+-    """)) # -> ['bar', 3]
+-
+-    print(toil.walk(r"""
+-        try
+-            try raise(['BarException', 3])
+-            except ['FooException', val] then ['foo', val]
+-            end;
+-            1 / 0
+-        except ['BarException', val] then ['bar', val]
+-        end
+-    """)) # -> ['bar', 3]
+-
+-    # toil.walk(r"""
+-    #     try 2; raise(['BarException', 3]); 1 / 0
+-    #     except ['FooException', val] then ['foo', val]
+-    #     end
+-    # """) # -> Unhandled exception
+-
+-    print(toil.walk(r"""
+-        a := 0; while a < 5 do
+-            try a = a + 1; if a == 3 then break end
+-            except _ then 1 / 0 end
+-        then 1 / 0 else a end
+-    """)) # -> 3
+-
+-    print(toil.walk(r"""
+-        try
+-            a := 0; while a < 5 do
+-                a = a + 1; if a == 3 then raise(4) end
+-            then 1 / 0 else 1 / 0 end
+-        except e then e end
+-    """)) # -> 4
+-
+-    print(toil.walk(r"""
+-        func do
+-            try return(2) except _ then 3 end;
+-            4
+-        end ()
+-    """)) # -> 2
+-
+-    print(toil.walk(r"""
+-        func do
+-            try raise(2) except e then return(e + 1) end;
+-            4
+-        end ()
+-    """)) # -> 3
+-
+-    print(toil.walk(r"""
+-        def risky_func() do raise(2) end;
+-
+-        try risky_func()
+-        except e then e + 1
++        a := 2; b := 3;
++        match a + b
++            case tuple(Ident('add'), [Ident(name1), Ident(name2)]) then
++                [name1, name2]
+         end
+-    """)) # -> 3
++    """)) # -> None
+ 
+-    print(toil.walk(r""" try 2 end """)) # -> 2
+-    # toil.walk(r""" try 2 except e 3 end """) # -> Expected then
+-    # toil.walk(r""" try 2 except e then 3 """) # -> Expected end
++    toil.walk(r""" def foo(Ident(name)) do [name] end """)
++    print(toil.walk(r""" foo(Ident('aaa')) """)) # -> ['aaa']
++    # print(toil.walk(r""" foo('aaa') """)) # -> Pattern mismatch
++
++    print(toil.walk(r""" Ident(a) := Ident('aaa'); [a] """)) # -> ['aaa']
++    # print(toil.walk(r""" Ident(a) := 'aaa' """)) # -> Pattern mismatch
++    # print(toil.walk(r""" Ident('aaa') := Ident('bbb') """)) # -> Pattern mismatch

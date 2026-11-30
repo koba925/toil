@@ -128,15 +128,15 @@
   * Toil のコード上から Ident 値を生成・利用できるようにする。
     * `Ident`（組み込み関数）
     * `Ident` パターン（`Environment.bind`）
+  * eval・eval_expr・apply を実装する。
+    * `apply`（＋ `Evaluator.apply`）
+    * `eval`, `eval_expr`
   * Toil on Toil に必要な組み込み関数（型判定・型変換関数・read）を導入する。
     * `type`
     * `to_int`, `to_str`, `to_dict`（＋ `to_bool`, `to_list`, `to_tuple`）
     * `read`
   * `assert ... else ... end` を導入する。
     * 関数にはできないので構文として導入する。
-  * eval・eval_expr・apply を実装する。
-    * `apply`（＋ `Evaluator.apply`）
-    * `eval`, `eval_expr`
   * セルフインタプリタ(Toil on Toil)を実装する。
     * ここまでの機能をフルに実装する。マクロなど、ここからさきの機能追加は行わない。
     * インクリメンタルに開発するのではなく、できあがったものの要所を解説する。
@@ -157,7 +157,7 @@
       * マクロで for を実装する。
       * マクロで elif を実装する。
       * defclass・defmethod を実装する。
-      * assertを実装する。
+      * assert を実装する。
   * マクロを実装するパート 2：事前展開型マクロ
     * パート 1 を読み飛ばしても理解できるように書く。
     * セルフインタプリタ直後の状態に戻って事前展開型のマクロを実装する。
