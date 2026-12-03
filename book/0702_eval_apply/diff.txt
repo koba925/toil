@@ -1,0 +1,273 @@
+@@ -648,55 +648,58 @@
+                 if env.bind(exc_pat, e.val):
+                     return self.eval(exc_expr, env)
+             raise e
+ 
+     def _dot(self, target_expr, attr_name, env):
+         target_val = self.eval(target_expr, env)
+         match target_val:
+             case dict() if attr_name in target_val:
+                 match target_val[attr_name]:
+                     case (Ident("closure"), [[Ident("self"), *_], *_]) as func_val:
+                         return (Ident("binding"), [func_val, target_val])
+                     case attr_val:
+                         return attr_val
+             case _:
+                 func_val = env.val(Ident(attr_name))
+                 return (Ident("binding"), [func_val, target_val])
+ 
+     def _op(self, op_expr, args_expr, env) -> Value:
+         op_val = self.eval(op_expr, env)
+         args_val = [self.eval(arg, env) for arg in args_expr]
++        return self.apply(op_val, args_val)
++
++    def apply(self, op_val: Value, args_val: list[Value]) -> Value:
+         match op_val:
+             case (Ident("binding"), [func_val, target_val]):
+                 op_val = func_val
+                 args_val = [target_val] + args_val
+         match op_val:
+             case f if isinstance(f, Callable): return f(args_val)
+             case (Ident("closure"), [params, body_expr, closure_env]):
+                 new_env = Environment(closure_env)
+                 assert new_env.bind(params, args_val), \
+-                    f"Pattern mismatch @ _op(): {params}, {args_val}"
++                    f"Pattern mismatch @ apply(): {params}, {args_val}"
+                 try:
+                     return self.eval(body_expr, new_env)
+                 except ReturnException as e: return e.val
+             case _:
+-                assert False, f"Invalid operator @ _op(): {op_val}"
++                assert False, f"Invalid operator @ apply(): {op_val}"
+ 
+ 
+ class Compiler:
+     def __init__(self, expr: Expr) -> None:
+         self._expr = expr
+         self._code: list[Instruction] = []
+ 
+     def compile(self) -> list[Instruction]:
+         self._expression(self._expr)
+         self._emit("ret")
+         return self._code
+ 
+     def _expression(self, expr: Expr):
+         match expr:
+             case None | bool() | int(): self._emit("const", expr)
+             case Ident() as ident: self._emit("get", ident)
+             case (Ident("func"), [params, body_expr]): self._func(params, body_expr)
+             case (Ident("define"), [Ident() as ident, expr]):
+                 self._expression(expr)
+                 self._emit("def", ident)
+@@ -856,40 +859,47 @@
+         self._env.define(Ident("pop"), lambda args: args[0].pop(*args[1:]))
+         self._env.define(Ident("in"), lambda args: args[0] in args[1])
+         self._env.define(Ident("copy"), lambda args: args[0].copy())
+ 
+         self._env.define(Ident("keys"), lambda args: list(args[0].keys()))
+         self._env.define(Ident("items"),
+             lambda args: [list(e) for e in args[0].items()])
+ 
+         self._env.define(Ident("join"),
+             lambda args: str(args[1]).join(map(str, args[0])))
+         self._env.define(Ident("format"),
+             lambda args: args[0].format(*args[1:]))
+ 
+         self._env.define(Ident("print"), lambda args: print(*args))
+ 
+         def _load(path):
+             with open(path, "r") as f: src = f.read()
+             return Evaluator().eval(self.ast(src), Environment(self._env))
+         self._env.define(Ident("load"), lambda args: _load(args[0]))
+ 
++        self._env.define(Ident("eval"),
++            lambda args: Evaluator().eval(self.ast(args[0]), self._env))
++        self._env.define(Ident("eval_expr"),
++            lambda args: Evaluator().eval(args[0], self._env))
++        self._env.define(Ident("apply"),
++            lambda args: Evaluator().apply(args[0], args[1]))
++
+         self._env = Environment(self._env)
+ 
+     def stdlib(self) -> None:
+         self.walk(r"""
+             def first(a) do a[0] end;
+             def rest(a) do slice(a, 1, None) end;
+             def last(a) do a[-1] end;
+ 
+             def range(start, stop, step) do
+                 b := [];
+                 i := start; while i < stop do push(b, i); i = i + step then b end
+             end;
+ 
+             def map(a, f) do
+                 b := [];
+                 for x in a do push(b, f(x)) then b end
+             end;
+ 
+             def filter(a, f) do
+                 b := [];
+@@ -988,64 +998,123 @@
+                 print("Error:", e, sep="\n")
+ 
+     def from_file(walk_or_run, filename):
+         with open(filename, "r") as f:
+             if walk_or_run == "walk":
+                 result = toil.walk(f.read())
+             else:
+                 result = toil.run(f.read())
+         exit(result if isinstance(result, int) else 255)
+ 
+     match sys.argv:
+         case [_]: pass
+         case [_, "--repl"]: repl("walk")
+         case [_, "--rcepl"]: repl("run")
+         case [_, "--walk", filename]: from_file("walk", filename)
+         case [_, "--run", filename]: from_file("run", filename)
+         case _: assert False, f"Invalid command line: {sys.argv}"
+ 
+     # Example
+ 
+-    print("Ident:")
++    print("Eval and apply:")
++
++    print(toil.walk(r""" eval('2 + 3') """)) # -> 5
++    print(toil.walk(r""" eval_expr(tuple(Ident('add'), [2, 3])) """)) # -> 5
++
++    print(toil.walk(r""" x := 2; func x do eval('x') end (3) """)) # -> 2
++
++    print(toil.walk(r""" try eval('raise(2)') except e then e end """)) # -> 2
++
++    print(toil.walk(r""" apply(add, [2, 3]) """)) # -> 5
++    print(toil.walk(r""" apply(2.add, [3]) """)) # -> 5
++    print(toil.walk(r""" apply(func a, b do a + b end, [2, 3]) """)) # -> 5
++
++    # print(toil.walk(r""" apply(func a, b do a + b end, [2]) """)) # -> Pattern mismatch
++    # print(toil.walk(r""" apply(2, [3]) """)) # -> Invalid operator
++
++    print("Call with variable length arguments:")
+ 
+-    print(toil.walk(r""" [Ident('aaa')] """)) # -> [aaa]
+-    print(toil.walk(r""" Ident('aaa') == Ident('aaa') """)) # -> True
+-    print(toil.walk(r""" Ident('aaa') == Ident('bbb') """)) # -> False
+-    print(toil.walk(r""" Ident('aaa') == 'aaa' """)) # -> False
+-    print(toil.walk(r""" Ident('aaa') != Ident('aaa') """)) # -> False
+-    print(toil.walk(r""" Ident('aaa') != Ident('bbb') """)) # -> True
+-
+-    print(toil.ast(r""" match x case Ident(a) then a end """))
+-    # -> (match, [x, [((Ident, [a]), a)]])
+-
+-    print(toil.walk(r""" match Ident('aaa') case Ident('aaa') then 2 end """))
+-    # -> 2
+-    print(toil.walk(r""" match Ident('aaa') case 'aaa' then 2 end """))
+-    # -> None
+-    print(toil.walk(r""" match 'aaa' case Ident(a) then [a] end """))
+-    # -> None
+-    print(toil.walk(r""" match Ident('aaa') case Ident('bbb') then 2 end """))
+-    # -> None
+-    print(toil.walk(r""" match Ident('aaa') case Ident(a) then [a] end """))
+-    # -> ['aaa']
+-
+-    print(toil.walk(r"""
+-        match tuple(Ident('add'), [Ident('a'), Ident('b')])
+-            case tuple(Ident('add'), [Ident(name1), Ident(name2)]) then
+-                [name1, name2]
++    toil.walk(r"""
++        def print_twice(*args) do apply(print, args); apply(print, args) end
++    """)
++    toil.walk(r""" print_twice(2) """) # -> 2\n2
++    toil.walk(r""" print_twice(2, 3) """) # -> 2 3\n2 3
++
++    print("Define another if:")
++
++    print(toil.walk(r""" a := 2; if a != 0 then 4 / a else 0 end """)) # -> 2
++    print(toil.walk(r""" a := 0; if a != 0 then 4 / a else 0 end """)) # -> 0
++
++    toil.walk(r"""
++        def my_if(cnd, thn, els) do
++            if cnd then thn else els end
++        end
++    """)
++    print(toil.walk(r""" a := 2; my_if(a != 0, 4 / a, 0) """)) # -> 2
++    # print(toil.walk(r""" a := 0; my_if(a != 0, 4 / a, 0) """)) # -> ZeroDivisionError
++
++    toil.walk(r"""
++        def my_if(cnd, thn, els) do
++            eval('if {} then {} else {} end'.format(cnd, thn, els))
+         end
+-    """)) # -> ['a', 'b']
+-    print(toil.walk(r"""
+-        a := 2; b := 3;
+-        match a + b
+-            case tuple(Ident('add'), [Ident(name1), Ident(name2)]) then
+-                [name1, name2]
++    """)
++    print(toil.walk(r""" a := 2; my_if('a != 0', '4 / a', '0') """)) # -> 2
++    print(toil.walk(r""" a := 0; my_if('a != 0', '4 / a', '0') """)) # -> 0
++
++    toil.walk(r"""
++        def my_if(cnd, thn, els) do
++            eval_expr(tuple(Ident('if'), [cnd, thn, els]))
+         end
+-    """)) # -> None
++    """)
++    print(toil.walk(r""" a := 2; my_if(
++        tuple(Ident('not_equal'), [Ident('a'), 0]),
++        tuple(Ident('div'), [4, Ident('a')]),
++        0
++    ) """)) # -> 2
++    print(toil.walk(r""" a := 0; my_if(
++        tuple(Ident('not_equal'), [Ident('a'), 0]),
++        tuple(Ident('div'), [4, Ident('a')]),
++        0
++    ) """)) # -> 0
++
++    print("Rewrite AST:")
++
++    toil.walk(r""" expr := tuple(Ident('add'), [2, 3]) """)
++    print(toil.walk(r""" eval_expr(expr) """)) # -> 5
++    toil.walk(r""" tuple(Ident('add'), args) := expr """)
++    print(toil.walk(r""" eval_expr(tuple(Ident('mul'), args)) """)) # -> 6
++
++    print("Define functions on the fly:")
++
++    toil.walk(r"""
++        for n in [2, 3, 4] do
++            eval('def add{}(x) do x + {} end'.format(n, n))
++        end
++    """)
++    print(toil.walk(r""" [add2(10), add3(10), add4(10)] """)) # -> [12, 13, 14]
++
++    print("Record type definition:")
+ 
+-    toil.walk(r""" def foo(Ident(name)) do [name] end """)
+-    print(toil.walk(r""" foo(Ident('aaa')) """)) # -> ['aaa']
+-    # print(toil.walk(r""" foo('aaa') """)) # -> Pattern mismatch
+-
+-    print(toil.walk(r""" Ident(a) := Ident('aaa'); [a] """)) # -> ['aaa']
+-    # print(toil.walk(r""" Ident(a) := 'aaa' """)) # -> Pattern mismatch
+-    # print(toil.walk(r""" Ident('aaa') := Ident('bbb') """)) # -> Pattern mismatch
++    toil.walk(r"""
++        def defrecord(name, *fields) do
++            params := fields.join(', ');
++            getters := fields.map(f -> '  def get_{}() do {} end'
++                .format(f, f))
++                .join(";\n");
++            exports := '{' + fields.map(f -> 'get_{}'.format(f)).join(', ') + '}';
++            definition := "def {}({}) do\n{};\n  {}\nend"
++                .format(name, params, getters, exports);
++            print(definition);
++            eval(definition)
++        end
++    """)
++    toil.walk(r""" defrecord('Node', 'val', 'left', 'right') """)
++    # -> def Node(val, left, right) do
++    # ->   def get_val() do val end;
++    # ->   def get_left() do left end;
++    # ->   def get_right() do right end;
++    # ->   {get_val, get_left, get_right}
++    # -> end
++    toil.walk(r""" node := Node(2, 3, 4) """)
++    print(toil.walk(r""" node.get_val() """)) # -> 2
++    print(toil.walk(r""" node.get_left() """)) # -> 3
++    print(toil.walk(r""" node.get_right() """)) # -> 4
