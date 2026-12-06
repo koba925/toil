@@ -1,0 +1,165 @@
+@@ -193,40 +193,41 @@
+                     attr_name = self._current_and_advance()
+                     assert type(attr_name) is Ident and is_ident(attr_name.name), \
+                         f"Invalid attribute @ _call_index_dot(): {attr_name}"
+                     target = (Ident("dot"), [target, attr_name.name])
+         return target
+ 
+     def _primary(self) -> Expr:
+         match self._current_token():
+             case None | bool() | int() | str(): return self._current_and_advance()
+             case Ident("("): return self._group()
+             case Ident("["): return self._list()
+             case Ident("{"): return self._dict()
+             case Ident("func"): return self._func()
+             case Ident("def"): return self._def()
+             case Ident("scope"): return self._scope()
+             case Ident("if"): return self._if()
+             case Ident("match"): return self._match()
+             case Ident("while"): return self._while()
+             case Ident("for"): return self._for()
+             case Ident("try"): return self._try()
++            case Ident("assert"): return self._assert()
+             case Ident("defclass"): return self._defclass()
+             case Ident("defmethod"): return self._defmethod()
+             case Ident(name) if is_ident(name): return self._current_and_advance()
+             case invalid:
+                 assert False, f"Invalid token @ _primary(): {invalid}"
+ 
+     def _group(self):
+         self._current_and_advance()
+         expr = self._expression()
+         self._consume(Ident(")"))
+         return expr
+ 
+     def _list(self):
+         self._current_and_advance()
+         exprs = self._comma_separated_exprs(Ident("]"))
+         self._consume(Ident("]"))
+         return exprs
+ 
+     def _dict(self):
+         def _parse_key_value(dic):
+@@ -343,40 +344,48 @@
+             then_expr = self._expression()
+         if self._current_token() == Ident("else"):
+             self._current_and_advance()
+             else_expr = self._expression()
+         self._consume(Ident("end"))
+         return (Ident("for"), [pat_expr, coll_expr, body_expr, then_expr, else_expr])
+ 
+     def _try(self):
+         self._current_and_advance()
+         body_expr = self._expression()
+         clauses = []
+         while self._current_token() == Ident("except"):
+             self._current_and_advance()
+             exc_pat = self._expression()
+             self._consume(Ident("then"))
+             exc_expr = self._expression()
+             clauses.append((exc_pat, exc_expr))
+         self._consume(Ident("end"))
+         return (Ident("try"), [body_expr, clauses])
+ 
++    def _assert(self):
++        self._current_and_advance()
++        cond_expr = self._expression()
++        self._consume(Ident("else"))
++        exc_expr = self._expression()
++        self._consume(Ident("end"))
++        return (Ident("if"), [cond_expr, None, (Ident("raise"), [exc_expr])])
++
+     def _defclass(self):
+         self._current_and_advance()
+         call_expr = self._expression()
+         self._consume(Ident("do"))
+         body_expr = self._expression()
+         self._consume(Ident("end"))
+ 
+         match call_expr:
+             case (Ident() as ident, params):
+                 return (Ident("define"), [ident, (Ident("func"), [params,
+                     (Ident("seq"), [
+                         (Ident("define"), [Ident("self"), {}]),
+                         body_expr,
+                         Ident("self")
+                     ])
+                 ])])
+             case Ident() as ident:
+                 return (Ident("define"), [ident, (Ident("func"), [[],
+                     (Ident("seq"), [
+                         (Ident("define"), [Ident("self"), {}]),
+@@ -1010,56 +1019,38 @@
+                 print("Error:", e, sep="\n")
+ 
+     def from_file(walk_or_run, filename):
+         with open(filename, "r") as f:
+             if walk_or_run == "walk":
+                 result = toil.walk(f.read())
+             else:
+                 result = toil.run(f.read())
+         exit(result if isinstance(result, int) else 255)
+ 
+     match sys.argv:
+         case [_]: pass
+         case [_, "--repl"]: repl("walk")
+         case [_, "--rcepl"]: repl("run")
+         case [_, "--walk", filename]: from_file("walk", filename)
+         case [_, "--run", filename]: from_file("run", filename)
+         case _: assert False, f"Invalid command line: {sys.argv}"
+ 
+     # Example
+ 
+-    print("Type functions:")
++    print("Assert:")
++
++    print(toil.ast(r""" assert 2 == 3 else 'Assert exception' end """))
++    # -> (if, [(equal, [2, 3]), None, (raise, ['Assert exception'])])
++
++    # toil.walk(r""" assert 2 == 3 else 'Assert exception' end """)
++    # -> Unhandled exception @ eval(): Assert exception
++
++    print(toil.walk(r"""
++        try
++            assert 2 == 3 else 'Assert exception' end
++        except e then e end
++    """)) # -> Assert exception
++
++    print(toil.walk(r""" assert 2 == 2 else 1 / 0 end """)) # -> None
+ 
+-    print(toil.walk(r""" type(None) """)) # -> NoneType
+-    print(toil.walk(r""" type(True) """)) # -> bool
+-    print(toil.walk(r""" type(2) """)) # -> int
+-    print(toil.walk(r""" type('') """)) # -> str
+-    print(toil.walk(r""" type(Ident('a')) """)) # -> Ident
+-    print(toil.walk(r""" type(tuple()) """)) # -> tuple
+-    print(toil.walk(r""" type([]) """)) # -> list
+-    print(toil.walk(r""" type({}) """)) # -> dict
+-
+-    print(toil.walk(r""" to_bool(2) """)) # -> True
+-    print(toil.walk(r""" to_bool(0) """)) # -> False
+-    print(toil.walk(r""" to_bool([]) """)) # -> False
+-    print(toil.walk(r""" to_int(2) """)) # -> 2
+-    print(toil.walk(r""" to_int(True) """)) # -> 1
+-    print(toil.walk(r""" to_int(False) """)) # -> 0
+-    print(toil.walk(r""" to_int('2') """)) # -> 2
+-    print(toil.walk(r""" [to_str('a')] """)) # -> ['a']
+-    print(toil.walk(r""" [to_str(2)] """)) # -> ['2']
+-    print(toil.walk(r""" [to_str(Ident('a'))] """)) # -> ['a']
+-    print(toil.walk(r""" to_list(tuple(2, 3)) """)) # -> [2, 3]
+-    print(toil.walk(r""" to_list({a: 2, b: 3}) """)) # -> ['a', 'b']
+-    print(toil.walk(r""" to_dict([['a', 2], ['b', 3]]) """)) # -> {'a': 2, 'b': 3}
+-    print(toil.walk(r""" to_tuple([2, 3]) """)) # -> (2, 3)
+-    print(toil.walk(r""" to_tuple({a: 2, b: 3}) """)) # -> ('a', 'b')
+-
+-    print("Read:")
+-
+-    print(toil.walk(r""" read('util.toil') """))
+-    # -> def double(a) do a * _two() end;
+-    # -> def half(a) do a / _two() end;
+-    # ->
+-    # -> def _two() do 2 end;
+-    # ->
+-    # -> {double, half}
++    # toil.walk(r""" assert 2 == 2 'err' end """) # -> Expected else
++    # toil.walk(r""" assert 2 == 2 else 'err' """) # -> Expected end
